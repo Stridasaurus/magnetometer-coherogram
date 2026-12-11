@@ -96,7 +96,7 @@ code { font-family: 'Consolas','Fira Mono',monospace; font-size: 12px; backgroun
 <h2>Quick Start</h2>
 <ol>
   <li>Choose a <strong>Source</strong> (USGS is the default — no account needed, US stations only).</li>
-  <li>Pick a <strong>Date / Time</strong>. USGS data is available up to yesterday; SuperMAG data has a ~60-day lag.</li>
+  <li>Pick a <strong>Date / Time (UTC)</strong>. USGS data is available up to yesterday; SuperMAG data has a ~60-day lag. The USGS example button loads a historical 24-hour window beginning 2024-05-10 at 12:00 UTC.</li>
   <li>Select which <strong>Stations</strong> to include using the station dropdown. Click the summary button to open a searchable list; check or uncheck individual stations.</li>
   <li>Press <strong>▶ Run Analysis</strong>. Real data is fetched and analysed; results appear across five tabs.</li>
   <li>Click any cell in the coherogram to inspect the per-pair coherence spectra for that window.</li>
@@ -177,26 +177,24 @@ code { font-family: 'Consolas','Fira Mono',monospace; font-size: 12px; backgroun
       (SuperMAG always returns the full network regardless of the <code>station=</code> parameter).</td></tr>
 </table>
 
-<h3>NOAA SWPC Solar Wind (7-day / 1-day)</h3>
+<h3>NOAA SWPC Solar Wind (~24 h)</h3>
 <p>
-  Fetches <strong>DSCOVR</strong> solar-wind Bz data from the NOAA SWPC real-time feed. DSCOVR is a
-  satellite at the Sun–Earth L1 Lagrange point, ~1.5 million km upstream, measuring the interplanetary
-  magnetic field before it reaches Earth.
+  Fetches GSM Bz from the <a href="https://services.swpc.noaa.gov/json/rtsw/">NOAA SWPC real-time solar wind feed</a>. It uses the longest contiguous one-minute block from one active spacecraft.
 </p>
 <table class="param-table">
   <tr><th>Detail</th><th></th></tr>
   <tr><td><span class="param-name">Source</span></td>
-      <td class="param-desc">Single IMF Bz time series from DSCOVR/MAGNETOMETER, not ground magnetometers.
+      <td class="param-desc">Single interplanetary magnetic field (IMF) Bz time series, not ground magnetometers.
       All "station" signals are derived from this one series.</td></tr>
   <tr><td><span class="param-name">Cadence</span></td>
-      <td class="param-desc">~1-minute. 7-day feed: last 7 days. 1-day feed: last 24 hours.</td></tr>
+      <td class="param-desc">1-minute. The feed covers about 24 hours; a usable contiguous block can be shorter.</td></tr>
   <tr><td><span class="param-name">Why modeled</span></td>
       <td class="param-desc">Per-station signals are synthesised by applying a per-station delay
       (proportional to the station's phase offset), amplitude scaling, and 45% RMS Gaussian noise to the
       Bz series. The resulting coherence is an artefact of this construction — it reflects the model, not
       independent geophysical observations. <strong>Do not use for scientific coherence analysis.</strong></td></tr>
   <tr><td><span class="param-name">Auto-refresh</span></td>
-      <td class="param-desc">The ⟳ Auto-refresh button is only available for SWPC sources. It re-runs the
+      <td class="param-desc">The ⟳ Auto-refresh button is only available for the SWPC source. It re-runs the
       analysis every 60 seconds so the coherogram tracks current solar-wind conditions in near-real time.</td></tr>
 </table>
 

@@ -8,7 +8,7 @@ self.addEventListener('message', e => {
 
 function runDSP({stationData, settings}) {
   const {activeList, fs, cadenceSec, sliceSamples, stepSamples, maxFreqHz,
-         npersegBase, skipPairCoh, useSynth, src, pickDate,
+         npersegBase, skipPairCoh, useSynth, src, pickDate, fallbackReason,
          fillFrac, warnStations, requestedCount} = settings;
 
   // First-difference each station signal
@@ -120,6 +120,6 @@ function runDSP({stationData, settings}) {
     coherogramData, coherogramPhase, pairCohMap, times, windowStarts, ulfFreqs, ulfMask, nTimes, nULF,
     activeList, diffSigs, stationFFT, matrixMean, maxCoh, peakFreqHz, nSamples, nPairs,
     useSynth, src, sliceSamples, sigThreshold, allFreqs, nperseg, fs, cadenceSec,
-    pickDate, fillFrac, warnStations, requestedCount
+    pickDate, fallbackReason, fillFrac, warnStations, requestedCount
   }});
 }

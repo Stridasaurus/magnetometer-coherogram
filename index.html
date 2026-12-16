@@ -192,14 +192,13 @@ body { background: var(--bg); color: var(--text); font-family: 'Inter','Segoe UI
         <option value="supermag">SuperMAG — historical, global network</option>
       </optgroup>
       <optgroup label="Single-source proxy (modeled coherence)">
-        <option value="swpc7d">NOAA SWPC — live solar wind, 7-day</option>
-        <option value="swpc1d">NOAA SWPC — live solar wind, 1-day</option>
+        <option value="swpc1d">NOAA SWPC — recent solar wind (~24 h)</option>
         <option value="synthetic">Synthetic — Pc3/4/5 test tones</option>
       </optgroup>
     </select>
   </div>
   <div class="tg" id="dateGroup">
-    <label>Date / Time</label>
+    <label>Date / Time (UTC)</label>
     <input type="datetime-local" id="datePick">
   </div>
   <div class="tg" id="cadenceGroup">
@@ -243,6 +242,7 @@ body { background: var(--bg); color: var(--text); font-family: 'Inter','Segoe UI
   <button class="btn btn-secondary" id="exportCsvBtn" onclick="exportCSV()">⬇ CSV</button>
   <div class="toolbar-sep"></div>
   <button class="btn btn-secondary" id="autoRefreshBtn" onclick="toggleAutoRefresh()">⟳ Auto-refresh</button>
+  <button class="btn btn-secondary" id="exampleBtn" onclick="runUSGSExample()">USGS example</button>
   <button class="btn btn-primary" id="runBtn" onclick="runAnalysis()">▶ Run Analysis</button>
   <button class="btn btn-secondary" id="cancelBtn" onclick="cancelAnalysis()" style="display:none">✕ Cancel</button>
 </div>
@@ -475,12 +475,9 @@ function generateSynthetic(n, fs, s) {
 // ═══════════════════════════════════════════════════════════
 //  NOAA DATA FETCH
 // ═══════════════════════════════════════════════════════════
-const URLS = {
-  swpc7d:'https://services.swpc.noaa.gov/products/solar-wind/mag-7-day.json',
-  swpc1d:'https://services.swpc.noaa.gov/products/solar-wind/mag-1-day.json',
-};
+const NOAA_RTSW_MAG='https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json';
 // SuperMAG aggregates 300+ ground magnetometers worldwide into one format.
-// Requires a free logon ID and proxy.py to run (CORS blocked from static pages).
+// Requires a free logon ID and a proxy (CORS blocked for direct requests).
 // API quirks confirmed by live testing:
 //   - Date must be YYYYMMDD (ISO format returns OK with no data)
 //   - station= param does not filter; always returns the full network (~200 stations)
@@ -493,9 +490,9 @@ const SUPERMAG_API=location.hostname==='localhost'||location.hostname==='127.0.0
 
 // Fetch real, independent per-station time series from SuperMAG.
 // date: YYYY-MM-DD string or null (defaults to 60 days back); cadenceReqSec: 60 or 1.
-// Returns { sigs:{id:Float64Array}, fs, cadenceSec, extent } or null on failure.
+// Returns { sigs:{id:Float64Array}, fs, cadenceSec, extent } or {error}.
 async function fetchSuperMag(stations, userid, date, cadenceReqSec){
-  if(!userid){ setStatus('warn','SuperMAG needs a user ID — synthetic fallback'); return null; }
+  if(!userid) return {error:"SuperMAG requires a user ID"};
   try {
     // Use provided datetime or default 60 days back (SuperMAG ~6-week ingestion lag).
     // SuperMAG start param accepts YYYYMMDDHHMM for sub-daily positioning.
@@ -535,13 +532,13 @@ async function fetchSuperMag(stations, userid, date, cadenceReqSec){
     cadences.sort((a,b)=>a-b);
     const cadenceSec=cadences.length?cadences[Math.floor(cadences.length/2)]:60;
     return {sigs, fs:1/cadenceSec, cadenceSec, extent};
-  } catch(e){ setStatus('warn',`SuperMAG fetch failed (${e.message}) — synthetic fallback`); return null; }
+  } catch(e){ return {error:`SuperMAG: ${e.message}`}; }
 }
 
 // USGS Geomagnetism web service — real per-station data for US observatories.
 // No account/API key required. Foreign stations simply return nothing and are
 // dropped. date: YYYY-MM-DD or null (defaults to yesterday).
-// Returns { sigs:{id:Float64Array}, fs, cadenceSec, extent } or null.
+// Returns { sigs:{id:Float64Array}, fs, cadenceSec, extent } or {error}.
 const USGS_API='https://geomag.usgs.gov/ws/data/';
 async function fetchUSGS(stations, date){
   // Map component selector to USGS element: H→H, D→D, Z→Z
@@ -568,7 +565,7 @@ async function fetchUSGS(stations, date){
                 `&format=json&sampling_period=60&type=variation`+
                 `&starttime=${startISO}&endtime=${endISO}`;
       try{ const r=await fetch(url); if(!r.ok) throw new Error('HTTP '+r.status); return{s,json:await r.json()}; }
-      catch(e){ return{s,json:null}; }
+      catch(e){ return{s,json:null,error:e.message}; }
     }));
     for(const {s,json} of usgsResults){
       if(!json) continue;
@@ -578,31 +575,40 @@ async function fetchUSGS(stations, date){
         const c=medianCadenceSec(times); if(c>0) cadences.push(c);
       }
     }
-    if(Object.keys(sigs).length<2) throw new Error('fewer than 2 stations returned data');
+    if(Object.keys(sigs).length<2){
+      const errors=[...new Set(usgsResults.map(r=>r.error).filter(Boolean))];
+      throw new Error('fewer than 2 stations returned usable data'+(errors.length?` (${errors.join(', ')})`:''));
+    }
     cadences.sort((a,b)=>a-b);
     const cadenceSec=cadences.length?cadences[Math.floor(cadences.length/2)]:60;
     return {sigs, fs:1/cadenceSec, cadenceSec, extent};
-  } catch(e){ setStatus('warn',`USGS fetch failed (${e.message}) — synthetic fallback`); return null; }
+  } catch(e){ return {error:`USGS: ${e.message}`}; }
 }
-async function fetchBaseSignal(src) {
-  if (src==='synthetic') return null;
+// The current NOAA file contains newest-first records from multiple spacecraft.
+// Only use the operational stream and a contiguous one-minute block for the FFT.
+function parseNOAASignal(raw){
+  if(!Array.isArray(raw)) throw new Error('unexpected response format');
+  const samples=new Map();
+  for(const row of raw){
+    if(row?.active!==true||!Number.isFinite(row.bz_gsm)||typeof row.time_tag!=='string') continue;
+    const t=Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(row.time_tag)?row.time_tag:row.time_tag+'Z');
+    if(Number.isFinite(t)) samples.set(t,{value:row.bz_gsm,source:row.source});
+  }
+  const times=[...samples.keys()].sort((a,b)=>a-b);
+  let start=0, bestStart=0, bestLen=0;
+  for(let i=0;i<times.length;i++){
+    if(i&&(times[i]-times[i-1]!==60000||samples.get(times[i]).source!==samples.get(times[i-1]).source)) start=i;
+    if(i-start+1>=bestLen){bestStart=start;bestLen=i-start+1;}
+  }
+  if(bestLen<128) throw new Error('fewer than 128 consecutive samples from the active spacecraft');
+  return Float64Array.from(times.slice(bestStart,bestStart+bestLen), t=>samples.get(t).value);
+}
+async function fetchBaseSignal() {
   try {
-    setStatus('busy',`Fetching NOAA SWPC (${src})…`);
-    const resp=await fetch(URLS[src]); if(!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const raw=await resp.json();
-    let bz=[], times=[];
-    if(src==='goes'){
-      for(const r of raw){const v=parseFloat(r.Hp); if(isFinite(v)){bz.push(v); times.push(Date.parse(r.time_tag));}}
-    } else {
-      for(let i=1;i<raw.length;i++){const v=parseFloat(raw[i][3]); if(isFinite(v)){bz.push(v); times.push(Date.parse(raw[i][0]));}}
-    }
-    if(bz.length<128) throw new Error('Insufficient data');
-    // Derive the true sample cadence from the timestamps rather than assuming 1 Hz.
-    // These NOAA products are ~1-minute cadence; fall back to 60 s if unparseable.
-    let cadenceSec=medianCadenceSec(times);
-    if(!(cadenceSec>0)) cadenceSec=60;
-    return {bz:new Float64Array(bz), fs:1/cadenceSec, cadenceSec};
-  } catch(e) { setStatus('warn',`NOAA fetch failed (${e.message}) — synthetic fallback`); return null; }
+    setStatus('busy','Fetching NOAA SWPC solar wind…');
+    const resp=await fetch(NOAA_RTSW_MAG); if(!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return {bz:parseNOAASignal(await resp.json()),fs:1/60,cadenceSec:60};
+  } catch(e) { return {error:`NOAA SWPC: ${e.message}`}; }
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -722,8 +728,8 @@ function _finishAnalysis(workerResult){
   const warnCount=lastResult.warnStations.size;
   const warnNote=warnCount?` · ${warnCount} ⚠`:'';
   const stationNote=useSynth?'':`${activeList.length}/${requestedCount} stations${warnNote}`;
-  const label=useSynth?'synthetic substorm':(src==='supermag'?`SuperMAG (${stationNote})`:src==='usgs'?`USGS (${stationNote})`:`NOAA SWPC (${src})`);
-  setStatus('ok',`Complete — ${nTimes} slices · ${events.length} event${events.length!==1?'s':''} detected · ${label}`);
+  const label=useSynth?'synthetic substorm':(src==='supermag'?`SuperMAG (${stationNote})`:src==='usgs'?`USGS (${stationNote})`:'modeled from NOAA SWPC solar wind');
+  setStatus(workerResult.fallbackReason?'warn':'ok',`Complete — ${nTimes} slices · ${events.length} event${events.length!==1?'s':''} detected · ${label}${workerResult.fallbackReason?` only (${workerResult.fallbackReason}). Try the USGS example or choose another source.`:''}`);
   if(autoRefreshActive) scheduleRefresh();
 }
 
@@ -738,6 +744,15 @@ function freshCanvas(id) {
 // ═══════════════════════════════════════════════════════════
 //  MAIN ANALYSIS
 // ═══════════════════════════════════════════════════════════
+function runUSGSExample(){
+  if(document.getElementById('runBtn').disabled) return;
+  document.getElementById('srcSelect').value='usgs';
+  document.getElementById('datePick').value='2024-05-10T12:00';
+  document.getElementById('componentSel').value='H';
+  activeStations=new Set(STATIONS.filter(s=>s.usgsAvail).map(s=>s.id));
+  syncStationsToSource('usgs');
+  return runAnalysis();
+}
 async function runAnalysis() {
   const btn=document.getElementById('runBtn');
   btn.disabled=true;
@@ -746,7 +761,7 @@ async function runAnalysis() {
   saveSettings();
   const userMaxFreqHz=Math.max(0.005,Math.min(0.1,(parseFloat(document.getElementById('maxFreq').value)||50)/1000));
   const src=document.getElementById('srcSelect').value;
-  const pickDate=document.getElementById('datePick').value||null;
+  const pickDate=(src==='usgs'||src==='supermag')?(document.getElementById('datePick').value||null):null;
   const cadenceReqSec=parseInt(document.getElementById('cadenceSel').value)||60;
   const is1min=cadenceReqSec===60;
   const sliceLen=Math.max(is1min?5:60, Math.min(is1min?360:3600, parseInt(document.getElementById('sliceLen').value)||(is1min?30:600)));
@@ -776,20 +791,23 @@ async function runAnalysis() {
       setStatus('warn',`⚠ ${requested.length} stations (${requestedPairs} pairs) — analysis may take minutes. Reduce selection for interactive use.`);
       await tick();
     }
-    let stationSigs={}, fs, cadenceSec, fetchExtent=null;
+    let stationSigs={}, fs, cadenceSec, fetchExtent=null, fallbackReason=null;
     if(src==='usgs'){
       spin('Fetching USGS observatories…'); await tick();
       const us=await fetchUSGS(requested, pickDate);
-      if(us){ stationSigs=us.sigs; fs=us.fs; cadenceSec=us.cadenceSec; fetchExtent=us.extent; }
+      if(us.error) fallbackReason=us.error;
+      else { stationSigs=us.sigs; fs=us.fs; cadenceSec=us.cadenceSec; fetchExtent=us.extent; }
     } else if(src==='supermag'){
       const userid=document.getElementById('supermagUser').value.trim();
       const cadLabel=cadenceReqSec===1?'30 min 1-sec':'6h 1-min';
       spin(`Fetching SuperMAG data (${cadLabel})…`); await tick();
       const sm=await fetchSuperMag(requested,userid,pickDate,cadenceReqSec);
-      if(sm){ stationSigs=sm.sigs; fs=sm.fs; cadenceSec=sm.cadenceSec; fetchExtent=sm.extent; }
+      if(sm.error) fallbackReason=sm.error;
+      else { stationSigs=sm.sigs; fs=sm.fs; cadenceSec=sm.cadenceSec; fetchExtent=sm.extent; }
     } else if(src!=='synthetic'){
-      const baseObj=await fetchBaseSignal(src);
-      if(baseObj){
+      const baseObj=await fetchBaseSignal();
+      if(baseObj.error) fallbackReason=baseObj.error;
+      else {
         fs=baseObj.fs; cadenceSec=baseObj.cadenceSec;
         const base=baseObj.bz;
         let rms=0; for(let i=0;i<base.length;i++) rms+=base[i]*base[i];
@@ -871,7 +889,7 @@ async function runAnalysis() {
     // Dispatch heavy DSP to Web Worker (keeps main thread responsive)
     spin('Computing cross-coherence…');
     const settings={activeList,fs,cadenceSec,sliceSamples,stepSamples,maxFreqHz,
-      npersegBase:nperseg,skipPairCoh,useSynth,src,pickDate,
+      npersegBase:nperseg,skipPairCoh,useSynth,src,pickDate:useSynth?null:pickDate,fallbackReason,
       fillFrac,warnStations:[...warnStations],requestedCount:requested.length};
     getWorker().postMessage({type:'analyze',stationData,settings},xferBuffers);
     document.getElementById('cancelBtn').style.display='';
@@ -1593,7 +1611,7 @@ function selectAllStations(val){
 // Also controls per-source toolbar parameter visibility.
 function syncStationsToSource(src){
   const isReal=src==='usgs'||src==='supermag';
-  const isLive=src==='swpc7d'||src==='swpc1d';
+  const isLive=src==='swpc1d';
   const isSuper=src==='supermag';
 
   const avail=src==='usgs'
@@ -1647,6 +1665,7 @@ function syncDatePickerToSource(src){
 function setProvBadge(useSynth,src,cadenceSec,date){
   const el=document.getElementById('provBadge'); if(!el) return;
   if(useSynth){ el.textContent='SYNTHETIC · fs=1 Hz'; el.className='prov-badge synth'; }
+  else if(src==='swpc1d'){ el.textContent='MODELED · NOAA SWPC'; el.className='prov-badge synth'; }
   else {
     const dateStr=date?` · ${date.replace('T',' ')}`:'';
     el.textContent=`REAL · ${src} · ${cadenceSec}s cadence${dateStr}`;
@@ -1710,7 +1729,7 @@ function collectSettings(){
 }
 function applySettings(s){
   if(!s) return;
-  if(s.src!=null) document.getElementById('srcSelect').value=s.src;
+  if(s.src!=null) document.getElementById('srcSelect').value=s.src==='swpc7d'?'swpc1d':s.src;
   // Restore supermagUser from its own localStorage key (never from URL hash)
   const smUser=localStorage.getItem('smUser');
   if(smUser) document.getElementById('supermagUser').value=smUser;
